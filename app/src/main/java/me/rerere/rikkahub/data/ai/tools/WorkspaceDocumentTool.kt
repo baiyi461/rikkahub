@@ -14,7 +14,6 @@ import me.rerere.document.PdfParser
 import me.rerere.document.PptxParser
 import me.rerere.document.XlsxParser
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.workspace.WorkspaceLayout
 import java.io.File
 
 private const val MAX_DOCUMENT_BYTES = 64L * 1024 * 1024
@@ -136,24 +135,22 @@ private fun Int.decimalLength(): Int = when {
  * 本地工作区直接用宿主机文件解析, 远程工作区先导出到缓存目录的临时文件, 解析后删除。
  */
 internal fun createReadDocumentTool(
-    workspaceId: String,
-    layout: WorkspaceLayout,
+    targets: WorkspaceTargets,
     workspaceRepository: WorkspaceRepository,
     tempDir: File,
 ): Tool = Tool(
     name = "workspace_read_document",
-    description = """
-        Read a document inside the assistant's bound workspace and return its extracted text.
-        Supports PDF, DOCX (Word), PPTX (PowerPoint), XLSX/XLSM (Excel), EPUB, and plain-text formats
-        such as CSV, Markdown or JSON. Paths must be absolute; use ${layout.workspaceDir} for the workspace files area.
-        Long documents are returned in pages. Pass next_offset as offset while truncated is true.
-        The JSON size limit can shorten a page. at_end is true if offset is at or past the end.
-        Legacy binary Office files (.doc, .xls, .ppt) are not supported; ask the user to save them in the newer format.
-    """.trimIndent().replace("\n", " "),
+    description = targets.describeFileTool("Read a document and return its extracted text") +
+        " Supports PDF, DOCX (Word), PPTX (PowerPoint), XLSX/XLSM (Excel), EPUB, and plain-text formats" +
+        " such as CSV, Markdown or JSON." +
+        " Long documents are returned in pages. Pass next_offset as offset while truncated is true." +
+        " The JSON size limit can shorten a page. at_end is true if offset is at or past the end." +
+        " Legacy binary Office files (.doc, .xls, .ppt) are not supported; ask the user to save them in the newer format.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
-                putPathProperty(layout, required = true)
+                targets.putWorkspaceProperty(this)
+                targets.putPathProperty(this)
                 put("offset", buildJsonObject {
                     put("type", "integer")
                     put("description", "Start offset in UTF-16 code units (default 0). Offsets inside a pair round down.")
@@ -166,10 +163,11 @@ internal fun createReadDocumentTool(
                     )
                 })
             },
-            required = listOf("path"),
+            required = targets.required("path"),
         )
     },
     execute = {
+        val workspaceId = targets.resolve(it).id
         val params = it.jsonObject
         val path = params.absolutePath("path")
         val offset = params.workspaceReadOffset()

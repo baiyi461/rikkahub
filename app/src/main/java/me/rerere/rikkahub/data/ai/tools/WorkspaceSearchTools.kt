@@ -11,7 +11,6 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceSearchMatch
 import java.nio.file.FileSystems
 import java.nio.file.PathMatcher
@@ -32,30 +31,33 @@ private const val SEARCH_TIMEOUT_MS = 30_000L
  * 本地与 SSH 工作区的语义一致, 也不会把整个目录树读进内存。
  */
 internal fun createWorkspaceSearchTools(
-    workspaceId: String,
-    layout: WorkspaceLayout,
+    targets: WorkspaceTargets,
     workspaceRepository: WorkspaceRepository,
 ): List<Tool> = listOf(
-    createListDirectoryTool(workspaceId, layout, workspaceRepository),
-    createGlobTool(workspaceId, layout, workspaceRepository),
-    createGrepTool(workspaceId, layout, workspaceRepository),
+    createListDirectoryTool(targets, workspaceRepository),
+    createGlobTool(targets, workspaceRepository),
+    createGrepTool(targets, workspaceRepository),
 )
 
+private val WorkspaceTargets.searchRootHint: String
+    get() = if (selectable) {
+        "the workspace files area of the selected workspace"
+    } else {
+        workspaces.single().layout.workspaceDir
+    }
+
 private fun createListDirectoryTool(
-    workspaceId: String,
-    layout: WorkspaceLayout,
+    targets: WorkspaceTargets,
     workspaceRepository: WorkspaceRepository,
 ) = Tool(
     name = "workspace_list_directory",
-    description = """
-        List the entries of a directory inside the assistant's bound workspace.
-        Paths must be absolute; use ${layout.workspaceDir} for the workspace files area.
-        Returns name, type, size and modification time, with directories first.
-    """.trimIndent().replace("\n", " "),
+    description = targets.describeFileTool("List the entries of a directory") +
+        " Returns name, type, size and modification time, with directories first.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
-                putPathProperty(layout, required = true)
+                targets.putWorkspaceProperty(this)
+                targets.putPathProperty(this)
                 put("limit", buildJsonObject {
                     put("type", "integer")
                     put(
@@ -64,10 +66,11 @@ private fun createListDirectoryTool(
                     )
                 })
             },
-            required = listOf("path"),
+            required = targets.required("path"),
         )
     },
     execute = {
+        val workspaceId = targets.resolve(it).id
         val params = it.jsonObject
         val path = params.absolutePath("path")
         val limit = params.intValue("limit", DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT)
@@ -84,25 +87,23 @@ private fun createListDirectoryTool(
 )
 
 private fun createGlobTool(
-    workspaceId: String,
-    layout: WorkspaceLayout,
+    targets: WorkspaceTargets,
     workspaceRepository: WorkspaceRepository,
 ) = Tool(
     name = "workspace_glob",
-    description = """
-        Find files and directories whose path matches a glob pattern (Java glob syntax).
-        The pattern is matched against the path relative to the search root; a pattern without "/" such as *.kt
-        matches file names at any depth. Paths must be absolute; the search root defaults to ${layout.workspaceDir}.
-        Returns absolute paths, directories and files together.
-    """.trimIndent().replace("\n", " "),
+    description = targets.describeFileTool("Find files and directories whose path matches a glob pattern (Java glob syntax)") +
+        " The pattern is matched against the path relative to the search root; a pattern without \"/\" such as *.kt" +
+        " matches file names at any depth. The search root defaults to ${targets.searchRootHint}." +
+        " Returns absolute paths, directories and files together.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
+                targets.putWorkspaceProperty(this)
                 put("pattern", buildJsonObject {
                     put("type", "string")
                     put("description", "Glob pattern, for example **/*.kt or src/**/Test*.kt.")
                 })
-                putPathProperty(layout, required = false)
+                targets.putPathProperty(this)
                 put("max_depth", buildJsonObject {
                     put("type", "integer")
                     put(
@@ -118,20 +119,21 @@ private fun createGlobTool(
                     )
                 })
             },
-            required = listOf("pattern"),
+            required = targets.required("pattern"),
         )
     },
     execute = {
+        val workspace = targets.resolve(it)
         val params = it.jsonObject
         val pattern = params.string("pattern")?.trim()?.takeIf { it.isNotEmpty() }
             ?: error("pattern is required")
         val base = params.string("path")?.takeIf { it.isNotBlank() }
             ?.let { params.absolutePath("path") }
-            ?: layout.workspaceDir
+            ?: workspace.layout.workspaceDir
         val depth = params.intValue("max_depth", DEFAULT_GLOB_DEPTH, 1, MAX_GLOB_DEPTH)
         val maxResults = params.intValue("max_results", DEFAULT_SEARCH_RESULTS, 1, MAX_SEARCH_RESULTS)
         val result = workspaceRepository.executeCommand(
-            workspaceId,
+            workspace.id,
             command = buildFindCommand(base, depth),
             timeoutMillis = SEARCH_TIMEOUT_MS,
         )
@@ -153,25 +155,23 @@ private fun createGlobTool(
 )
 
 private fun createGrepTool(
-    workspaceId: String,
-    layout: WorkspaceLayout,
+    targets: WorkspaceTargets,
     workspaceRepository: WorkspaceRepository,
 ) = Tool(
     name = "workspace_grep",
-    description = """
-        Search file contents in the assistant's bound workspace with grep and return matching lines.
-        Paths must be absolute; the search root defaults to ${layout.workspaceDir}.
-        Binary files and unreadable files are skipped. Use regex=false for a fixed string.
-        Each match returns the absolute file path, the line number and the full line.
-    """.trimIndent().replace("\n", " "),
+    description = targets.describeFileTool("Search file contents with grep and return matching lines") +
+        " The search root defaults to ${targets.searchRootHint}." +
+        " Binary files and unreadable files are skipped. Use regex=false for a fixed string." +
+        " Each match returns the absolute file path, the line number and the full line.",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
+                targets.putWorkspaceProperty(this)
                 put("query", buildJsonObject {
                     put("type", "string")
                     put("description", "Text or regular expression to search for.")
                 })
-                putPathProperty(layout, required = false)
+                targets.putPathProperty(this)
                 put("regex", buildJsonObject {
                     put("type", "boolean")
                     put("description", "Interpret query as a regular expression (POSIX ERE). Defaults to false.")
@@ -192,21 +192,22 @@ private fun createGrepTool(
                     )
                 })
             },
-            required = listOf("query"),
+            required = targets.required("query"),
         )
     },
     execute = {
+        val workspace = targets.resolve(it)
         val params = it.jsonObject
         val query = params.string("query")?.takeIf { it.isNotEmpty() } ?: error("query is required")
         val base = params.string("path")?.takeIf { it.isNotBlank() }
             ?.let { params.absolutePath("path") }
-            ?: layout.workspaceDir
+            ?: workspace.layout.workspaceDir
         val regex = params.string("regex")?.toBooleanStrictOrNull() ?: false
         val ignoreCase = params.string("ignore_case")?.toBooleanStrictOrNull() ?: true
         val include = params.string("include")?.trim()?.takeIf { it.isNotEmpty() }
         val maxResults = params.intValue("max_results", DEFAULT_SEARCH_RESULTS, 1, MAX_SEARCH_RESULTS)
         val result = workspaceRepository.executeCommand(
-            workspaceId,
+            workspace.id,
             command = buildGrepCommand(base, query, regex = regex, ignoreCase = ignoreCase),
             timeoutMillis = SEARCH_TIMEOUT_MS,
         )

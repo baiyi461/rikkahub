@@ -24,7 +24,6 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.service.BackgroundShellManager
-import me.rerere.workspace.WorkspaceShellStatus
 import java.io.File
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -136,8 +135,7 @@ class ChatToolFactory(
         conversationId: Uuid,
         workspaceCwd: String? = null,
     ): List<Tool> {
-        val workspaceTools =
-            createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd, conversationId)
+        val workspaces = workspaceRepository.readyWorkspacesOf(assistant, workspaceCwd)
         val baseTools = buildList {
             if (assistant.enableMemory) {
                 addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
@@ -157,7 +155,15 @@ class ChatToolFactory(
             if (assistant.enableRecentChatsReference) {
                 addAll(createConversationTools(conversationRepository, assistant.id))
             }
-            addAll(workspaceTools)
+            addAll(
+                createWorkspaceTools(
+                    workspaces = workspaces,
+                    workspaceRepository = workspaceRepository,
+                    tempDir = context.cacheDir,
+                    conversationId = conversationId,
+                    backgroundShellManager = backgroundShellManager,
+                )
+            )
             addAll(
                 createSkillTools(
                     enabledSkills = assistant.enabledSkills,
@@ -209,19 +215,22 @@ class ChatToolFactory(
         } else {
             baseTools
         }
-        // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回
+        // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回。
+        // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到;
+        // 本地 Shell 则可以直接读宿主机路径, 多个工作区时注明 /tool_outputs 挂在哪个工作区
         val localShellEnabled = LocalToolOption.LocalShell in assistant.localTools
-        val canReadToolOutputs = localShellEnabled ||
-            (workspaceTools.isNotEmpty() &&
-                assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs ==
-                true)
-        return if (canReadToolOutputs) tools.map { withOutputTruncation(it, localShellEnabled) } else tools
+        val localWorkspace = workspaces.find { !it.entity.isRemote() }
+        if (!localShellEnabled && localWorkspace == null) return tools
+        val location = localWorkspace?.let { local ->
+            if (workspaces.size > 1) " in workspace \"${local.label}\"" else ""
+        }
+        return tools.map { withOutputTruncation(it, localShellEnabled, location) }
     }
 
-    private fun withOutputTruncation(tool: Tool, includeHostPath: Boolean): Tool {
+    private fun withOutputTruncation(tool: Tool, includeHostPath: Boolean, location: String?): Tool {
         if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION || tool.name in WORKSPACE_PAGED_READ_TOOLS) return tool
         val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it), includeHostPath) })
+        return tool.copy(execute = { truncateOutput(execute(it), includeHostPath, location) })
     }
 
     /**
@@ -260,7 +269,11 @@ class ChatToolFactory(
         })
     }
 
-    private fun truncateOutput(output: List<UIMessagePart>, includeHostPath: Boolean): List<UIMessagePart> {
+    private fun truncateOutput(
+        output: List<UIMessagePart>,
+        includeHostPath: Boolean,
+        location: String?,
+    ): List<UIMessagePart> {
         val totalChars = output.sumOf { (it as? UIMessagePart.Text)?.text?.length?.toLong() ?: 0L }
         if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
 
@@ -292,48 +305,22 @@ class ChatToolFactory(
             UIMessagePart.Text(
                 buildString {
                     appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
+                    if (location != null) {
+                        appendLine("Full output saved to: /tool_outputs/$fileName$location")
+                    }
                     if (includeHostPath) {
-                        appendLine("Local shell path: ${File(outputDir, fileName).absolutePath}")
+                        val hostPath = File(outputDir, fileName).absolutePath
+                        appendLine("Local shell path: $hostPath")
+                        appendLine("Use shell to read: `cat '$hostPath'`")
+                        appendLine("Use shell to search: `grep \"pattern\" '$hostPath'`")
+                    } else if (location != null) {
+                        appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
+                        appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
                     }
-                    val shellPath = if (includeHostPath) {
-                        File(
-                            outputDir,
-                            fileName
-                        ).absolutePath
-                    } else {
-                        "/tool_outputs/$fileName"
-                    }
-                    appendLine("Use shell to read: `cat '$shellPath'`")
-                    appendLine("Use shell to search: `grep \"pattern\" '$shellPath'`")
                     appendLine()
                     append(toolOutputPreview(texts, TOOL_OUTPUT_PREVIEW_CHARS))
                 }
             )
         ) + output.filter { it !is UIMessagePart.Text }
-    }
-
-    private suspend fun createWorkspaceToolsIfReady(
-        workspaceId: String?,
-        cwd: String?,
-        conversationId: Uuid,
-    ): List<Tool> {
-        if (workspaceId.isNullOrBlank()) return emptyList()
-        val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
-            Log.d(
-                TAG,
-                "createWorkspaceToolsIfReady: skip workspace tools, workspace=$workspaceId, status=${workspace.shellStatus}"
-            )
-            return emptyList()
-        }
-        return createWorkspaceTools(
-            workspaceId,
-            workspaceRepository,
-            context.cacheDir,
-            cwd,
-            conversationId,
-            backgroundShellManager,
-        )
     }
 }
