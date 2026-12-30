@@ -395,6 +395,7 @@ internal suspend fun runSubagentTurn(
                         reason = event.reason
                     }
                     is AgentEvent.Retrying -> Unit
+                    AgentEvent.ReviewingApprovals -> Unit
                 }
             }
             true

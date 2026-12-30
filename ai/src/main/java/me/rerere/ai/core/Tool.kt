@@ -20,6 +20,8 @@ data class Tool(
      * AgentLoop 只会把连续的可并发调用放在同一批里，遇到其它工具就等这一批结束。
      */
     val isConcurrencySafe: (JsonElement) -> Boolean = { false },
+    /** 审批其实是等用户作答（比如提问），只能由用户本人处理，不交给自动审核 */
+    val requiresUserInput: Boolean = false,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

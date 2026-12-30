@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.UsageRecorder
@@ -16,6 +17,7 @@ import me.rerere.rikkahub.data.ai.mcp.mcpToolName
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.files.DocumentReader
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -57,6 +59,7 @@ private val CONCURRENCY_SAFE_TOOL_NAMES = setOf(
     "scrape_web",
     "workspace_read_file",
     "workspace_read_document",
+    READ_DOCUMENT_TOOL,
     "workspace_glob",
     "workspace_grep",
     "workspace_list_directory",
@@ -124,6 +127,7 @@ class ChatToolFactory(
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
+    private val documentReader: DocumentReader,
     private val providerManager: ProviderManager,
     private val usageRecorder: UsageRecorder,
     private val subagentManager: SubagentManager,
@@ -134,6 +138,7 @@ class ChatToolFactory(
         model: Model,
         conversationId: Uuid,
         workspaceCwd: String? = null,
+        documents: List<UIMessagePart.Document> = emptyList(),
     ): List<Tool> {
         val workspaces = workspaceRepository.readyWorkspacesOf(assistant, workspaceCwd)
         val baseTools = buildList {
@@ -154,6 +159,10 @@ class ChatToolFactory(
             )
             if (assistant.enableRecentChatsReference) {
                 addAll(createConversationTools(conversationRepository, assistant.id))
+            }
+            // 模型不支持工具时长附件仍然直接附上全文
+            if (ModelAbility.TOOL in model.abilities) {
+                addAll(createDocumentTools(documents) { documentReader.read(it) })
             }
             addAll(
                 createWorkspaceTools(
